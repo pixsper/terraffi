@@ -282,3 +282,30 @@ pub extern "C" fn string_free(str: Option<&mut CStringBuffer>) {
         unsafe { str.free() };
     }
 }
+
+/// Exercises every shape of Rust doc link, which the generator rewrites to name the items this
+/// header declares: [`ExampleStructure`].
+///
+/// A module-qualified path resolves the same way:
+/// [`ExampleEnum`](crate::example_structure::ExampleEnum). A link whose text is prose keeps the
+/// prose and appends the reference: [the example enum](crate::example_structure::ExampleEnum).
+/// A link to something the header does not declare is written as its plain text: [`NotExported`].
+/// Brackets that form no link at all are left alone, as in `float x[4]`.
+#[repr(C)]
+#[terraffi_export]
+pub struct DocLinkExamples {
+    /// A variant of a plain enum resolves to its C constant: [`ExampleEnum::Foo`].
+    pub enum_variant: i32,
+    /// A variant of a data-carrying enum resolves to its discriminant constant:
+    /// [`ExampleDataEnum::Baz`].
+    pub union_variant: i32,
+    /// A struct field resolves to the field of the generated type:
+    /// [`ExampleStructure::int_member`].
+    pub struct_field: i32,
+    /// A bitflags constant resolves to its `#define`: [`ExampleFlags::Bar`].
+    pub flag: u32,
+    /// A constant resolves to its `#define`: [`EXAMPLE_NO_MAX`].
+    pub constant: u64,
+    /// A function keeps the name it is exported under: [`param_enum`].
+    pub function: i32,
+}

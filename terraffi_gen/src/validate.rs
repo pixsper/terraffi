@@ -9,6 +9,7 @@ use crate::items::{CItem, CType};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt;
+use terraffi_helpers::is_c_constant_expression;
 
 /// Rust types that can never cross the FFI boundary, mapped to what to use instead.
 ///
@@ -213,12 +214,15 @@ pub enum UnrepresentableReason {
     SliceOrVector,
     /// A unit or tuple type, which becomes `void` and is only valid as a return type.
     Void,
+    /// A constant whose value is not a constant expression C can compile.
+    NonLiteralConstant,
 }
 
-/// A type used somewhere C cannot represent it.
+/// A declaration C cannot represent: a type used where it has no valid spelling, or a constant
+/// whose value is not a C constant expression.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnrepresentableType {
-    /// Human-readable description of where it was used.
+    /// Human-readable description of the offending declaration.
     pub location: String,
     /// Why it cannot be emitted there.
     pub reason: UnrepresentableReason,
@@ -248,14 +252,23 @@ const VOID_EXPLANATION: &str = "\n\
     Remove the field, or give it a concrete `#[repr(C)]` type. A pointer to void is \
     unaffected - `*const c_void` remains `const void*`.\n";
 
+const NON_LITERAL_CONSTANT_EXPLANATION: &str = "\n\
+    A constant is emitted as a `#define` holding its Rust value written out, so the value has \
+    to be something C can compile: numeric literals, operators, and the `<stdint.h>` limit \
+    macros that `u64::MAX` and friends are translated into. A path such as \
+    `MySet::SOME_FLAG`, a call to a `const fn`, or a reference to another Rust constant \
+    passes through verbatim and produces a header that does not compile.\n\n\
+    Write the value as a literal, or drop the export and document the value instead.\n";
+
 impl fmt::Display for UnrepresentableTypesError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let count = self.unrepresentable.len();
-        let plural = if count == 1 { "use" } else { "uses" };
-        writeln!(
-            f,
-            "terraffi found {count} {plural} of a type C cannot represent where it was used:\n"
-        )?;
+        let plural = if count == 1 {
+            "declaration"
+        } else {
+            "declarations"
+        };
+        writeln!(f, "terraffi found {count} {plural} C cannot represent:\n")?;
         for item in &self.unrepresentable {
             writeln!(f, "  {}", item.location)?;
         }
@@ -267,6 +280,9 @@ impl fmt::Display for UnrepresentableTypesError {
         }
         if has(UnrepresentableReason::Void) {
             f.write_str(VOID_EXPLANATION)?;
+        }
+        if has(UnrepresentableReason::NonLiteralConstant) {
+            f.write_str(NON_LITERAL_CONSTANT_EXPLANATION)?;
         }
         Ok(())
     }
@@ -421,12 +437,31 @@ pub fn find_unrepresentable(items: &[CItem]) -> Vec<UnrepresentableType> {
                 );
                 report(
                     is_bare_void(&c.ty),
-                    where_,
+                    where_.clone(),
                     UnrepresentableReason::Void,
                     &mut found,
                 );
+                report(
+                    !is_c_constant_expression(&c.value),
+                    format!("{where_}, value `{}`", c.value),
+                    UnrepresentableReason::NonLiteralConstant,
+                    &mut found,
+                );
             }
-            CItem::Enum(_) | CItem::Bitflags(_) | CItem::Macro(_) => {}
+            CItem::Bitflags(b) => {
+                for constant in &b.constants {
+                    report(
+                        !is_c_constant_expression(&constant.value),
+                        format!(
+                            "bitflags `{}`, constant `{}`, value `{}`",
+                            b.name, constant.name, constant.value
+                        ),
+                        UnrepresentableReason::NonLiteralConstant,
+                        &mut found,
+                    );
+                }
+            }
+            CItem::Enum(_) | CItem::Macro(_) => {}
         }
     }
     found

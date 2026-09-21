@@ -134,9 +134,13 @@ typedef enum ExampleDataEnumKind {
 typedef struct ExampleDataEnum {
     ExampleDataEnumKindE kind;
     union {
+        /** Variant carrying a single unsigned 32-bit integer. */
         uint32_t foo;
+        /** Variant carrying an enum value. */
         ExampleEnumE bar;
+        /** Variant carrying a full structure. */
         ExampleStructureT baz;
+        /** Variant carrying a struct only used in this enum. */
         UnionOnlyStructT qux;
     };
 } ExampleDataEnumT;
@@ -147,8 +151,11 @@ typedef struct ExampleDataEnum {
 typedef struct ExampleDataEnumWithValues {
     ExampleDataEnumKindE kind;
     union {
+        /** Variant carrying a `u32`, with value 10. */
         uint32_t foo;
+        /** Variant carrying an enum, with an auto-incremented value. */
         ExampleEnumE bar;
+        /** Variant carrying a structure, with value 2544. */
         ExampleStructureT baz;
     };
 } ExampleDataEnumWithValuesT;
@@ -172,6 +179,28 @@ typedef uint32_t ExampleFlagsT;
 #define EXAMPLE_FLAGS_BAR ((ExampleFlagsT)0x2)
 /** Third flag (bit 2). */
 #define EXAMPLE_FLAGS_BAZ ((ExampleFlagsT)0x4)
+
+/** Exercises every shape of Rust doc link, which the generator rewrites to name the items this header declares: @ref
+ *   ExampleStructureT.
+ *
+ * A module-qualified path resolves the same way: @ref ExampleEnumE. A link whose text is prose keeps the prose and
+ *   appends the reference: the example enum (@ref ExampleEnumE). A link to something the header does not declare is
+ *   written as its plain text: NotExported. Brackets that form no link at all are left alone, as in `float x[4]`.
+ */
+typedef struct DocLinkExamples {
+    /** A variant of a plain enum resolves to its C constant: @ref EXAMPLE_ENUM_FOO. */
+    int32_t enum_variant;
+    /** A variant of a data-carrying enum resolves to its discriminant constant: @ref EXAMPLE_DATA_ENUM_KIND_BAZ. */
+    int32_t union_variant;
+    /** A struct field resolves to the field of the generated type: @ref ExampleStructureT::int_member. */
+    int32_t struct_field;
+    /** A bitflags constant resolves to its `#define`: @ref EXAMPLE_FLAGS_BAR. */
+    uint32_t flag;
+    /** A constant resolves to its `#define`: @ref EXAMPLE_NO_MAX. */
+    uint64_t constant;
+    /** A function keeps the name it is exported under: @ref param_enum. */
+    int32_t function;
+} DocLinkExamplesT;
 
 /** One half of a mutually referential pair. Neither type's typedef can be complete before the other is named, so the
  *   first one emitted refers to its peer through the struct tag.
@@ -205,25 +234,25 @@ void param_enum(ExampleEnumWithValuesE v);
 
 /** Accepts a const pointer to a structure.
  *
- * @param p A non-null const pointer to an @ref ExampleStructure.
+ * @param p A non-null const pointer to an @ref ExampleStructureT.
  */
 void param_pointer(const ExampleStructureT* p);
 
 /** Accepts a mutable pointer to a structure.
  *
- * @param p A non-null mutable pointer to an @ref ExampleStructure.
+ * @param p A non-null mutable pointer to an @ref ExampleStructureT.
  */
 void param_pointer_mut(ExampleStructureT* p);
 
 /** Accepts an optional immutable reference, emitted as a nullable const pointer in C.
  *
- * @param p An optional reference to an @ref ExampleStructure, or `None` for null.
+ * @param p An optional reference to an @ref ExampleStructureT, or `None` for null.
  */
 void param_option(const ExampleStructureT* p);
 
 /** Accepts an optional mutable reference, emitted as a nullable pointer in C.
  *
- * @param p An optional mutable reference to an @ref ExampleStructure, or `None` for null.
+ * @param p An optional mutable reference to an @ref ExampleStructureT, or `None` for null.
  */
 void param_option_mut(ExampleStructureT* p);
 
@@ -235,7 +264,7 @@ void param_string(const char* p);
 
 /** Accepts a const pointer to a tagged union.
  *
- * @param p A non-null const pointer to an @ref ExampleDataEnumWithValues.
+ * @param p A non-null const pointer to an @ref ExampleDataEnumWithValuesT.
  *
  * @return A 32-bit integer status code. Returns `0` on success.
  */
@@ -243,7 +272,7 @@ int32_t param_tagged_union(const ExampleDataEnumWithValuesT* p);
 
 /** Accepts a bitflags value by copy.
  *
- * @param f A set of @ref ExampleFlags bitflags.
+ * @param f A set of @ref ExampleFlagsT bitflags.
  */
 void param_flags(ExampleFlagsT f);
 

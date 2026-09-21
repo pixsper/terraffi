@@ -167,6 +167,60 @@ pub fn rust_literal_tokens_to_c(tokens: Vec<proc_macro2::TokenTree>) -> String {
     result
 }
 
+/// The C macros [`rust_literal_tokens_to_c`] can produce for a Rust integer limit, plus the two
+/// boolean keywords. Every other identifier in a converted value names something that does not
+/// exist in the generated header.
+const C_CONSTANT_IDENTIFIERS: &[&str] = &[
+    "UINT8_MAX",
+    "UINT16_MAX",
+    "UINT32_MAX",
+    "UINT64_MAX",
+    "SIZE_MAX",
+    "INT8_MAX",
+    "INT16_MAX",
+    "INT32_MAX",
+    "INT64_MAX",
+    "INTPTR_MAX",
+    "INT8_MIN",
+    "INT16_MIN",
+    "INT32_MIN",
+    "INT64_MIN",
+    "INTPTR_MIN",
+    "true",
+    "false",
+];
+
+/// Whether a value produced by [`rust_literal_tokens_to_c`] is a constant expression C can
+/// actually compile.
+///
+/// Conversion stringifies anything it does not recognize, so a Rust path such as
+/// `TransportKindSetV1::QUIC` or a call to a `const fn` comes through verbatim and would emit a
+/// `#define` that no C compiler accepts. Everything a converted value may legitimately contain —
+/// numeric literals, operators, grouping, and the `<stdint.h>` limit macros — is accepted here.
+pub fn is_c_constant_expression(value: &str) -> bool {
+    let mut rest = value;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        let tail = &rest[start..];
+        let end = tail
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(tail.len());
+        let (ident, after) = tail.split_at(end);
+
+        // An integer literal's type suffix (`10u32`, `1ULL`) lexes as an identifier here, so
+        // only treat a run as one when it does not directly follow a digit.
+        let follows_digit = rest[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_digit());
+        if !follows_digit && !C_CONSTANT_IDENTIFIERS.contains(&ident) {
+            return false;
+        }
+        rest = after;
+    }
+    // A Rust path separator survives even where both sides lex as accepted identifiers.
+    !value.contains("::")
+}
+
 /// Returns true if the item has `#[derive(DiscriminantEnum)]`.
 pub fn has_discriminant_enum_derive(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {

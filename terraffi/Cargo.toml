@@ -13,8 +13,8 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
-terraffi_ctypes = { path = "../terraffi_ctypes", version = "0.1.0", default-features = false }
-terraffi_macro = { path = "../terraffi_macro", version = "0.1.0", optional = true }
+terraffi_ctypes = { path = "../terraffi_ctypes", version = "0.2.0", default-features = false }
+terraffi_macro = { path = "../terraffi_macro", version = "0.2.0", optional = true }
 
 [features]
 default = ["std", "alloc", "macros"]

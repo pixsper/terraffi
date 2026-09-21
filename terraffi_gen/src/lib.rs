@@ -363,6 +363,7 @@ impl TerraffiGeneratorBuilder {
     /// subdirectory is scanned.
     pub fn build(self, crate_dir: impl Into<PathBuf>) -> TerraffiGenerator {
         let config = TerraffiConfig {
+            doc_symbols: HashMap::new(),
             is_scan_dependencies: self.is_scan_dependencies.unwrap_or(true),
             exclude_crates: self.exclude_crates,
             assumed_declared_types: self.assumed_declared_types,
@@ -475,6 +476,22 @@ pub struct TerraffiConfig {
     type_name_map: HashMap<String, String>,
     /// Maps raw type names to their formatted C names without suffix, populated during generation.
     type_name_bare_map: HashMap<String, String>,
+    /// Maps each Rust item name to how it is spelled in the header, populated during generation.
+    /// Used to rewrite Rust doc links into references a C reader can follow.
+    doc_symbols: HashMap<String, DocSymbol>,
+}
+
+/// How one Rust item is spelled in the generated header.
+///
+/// Doc comments are written against Rust names, which mean nothing to a C reader, so every
+/// generated item records the name it is emitted under and the names of its members.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DocSymbol {
+    /// The name the item itself is emitted under.
+    c_name: String,
+    /// Maps each member's Rust name to the complete reference naming it in C: an enum variant
+    /// becomes its standalone constant, a struct field becomes `type::field`.
+    members: HashMap<String, String>,
 }
 
 impl TerraffiConfig {
@@ -515,6 +532,30 @@ impl TerraffiConfig {
             return name.clone();
         }
         convert_case(raw_name, self.type_case)
+    }
+
+    /// Resolves the target of a Rust doc link to the name it is emitted under in the header,
+    /// or `None` when the header declares no such item.
+    ///
+    /// Accepts the paths doc links are written with: a bare name, a member path
+    /// (`Type::member`), and either qualified by a module path (`crate::atoms::Type`) or
+    /// suffixed with call parentheses.
+    pub(crate) fn lookup_doc_symbol(&self, path: &str) -> Option<String> {
+        let path = path.trim().trim_end_matches("()");
+        let segments: Vec<&str> = path.split("::").filter(|s| !s.is_empty()).collect();
+        let (last, leading) = segments.split_last()?;
+
+        // `Type::member` resolves against the type, which the member must belong to. A path
+        // whose second-to-last segment is a module (`atoms::Type`) finds nothing here and
+        // falls through to the plain lookup below.
+        if let Some(owner) = leading.last()
+            && let Some(symbol) = self.doc_symbols.get(*owner)
+            && let Some(member) = symbol.members.get(*last)
+        {
+            return Some(member.clone());
+        }
+
+        self.doc_symbols.get(*last).map(|s| s.c_name.clone())
     }
 }
 
@@ -885,6 +926,10 @@ impl TerraffiGenerator {
             }
         }
 
+        // Record how every item is spelled in C, so doc links written against Rust names can
+        // be rewritten as the header is emitted.
+        self.collect_doc_symbols(&relevant_items);
+
         // Slices and vectors have no single C spelling in a signature, so emitting
         // one would silently drop the length and mismatch the ABI.
         let unrepresentable = validate::find_unrepresentable(&relevant_items);
@@ -911,6 +956,133 @@ impl TerraffiGenerator {
             Ok(_) => Ok(out),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Records the C spelling of every item and member in `items`, so that doc links written
+    /// against Rust names resolve to something a C reader can follow.
+    ///
+    /// The names built here must match the ones the emit paths write; the member spellings in
+    /// particular repeat the prefixing and case conversion applied when each item is emitted.
+    fn collect_doc_symbols(&mut self, items: &[CItem]) {
+        let mut symbols: HashMap<String, DocSymbol> = HashMap::new();
+
+        for item in items {
+            match item {
+                CItem::Enum(e) => {
+                    let c_name = self.config.format_type_name(&e.name);
+                    let prefix = if self.config.is_prefix_enum_cases_with_typename {
+                        format!("{}_", self.config.format_type_name_bare(&e.name))
+                    } else {
+                        String::new()
+                    };
+                    let members = e
+                        .variants
+                        .iter()
+                        .map(|v| {
+                            let constant = convert_case(
+                                &format!("{prefix}{}", v.name),
+                                self.config.enum_member_case,
+                            );
+                            (v.name.clone(), constant)
+                        })
+                        .collect();
+                    symbols.insert(e.name.clone(), DocSymbol { c_name, members });
+                }
+                CItem::Struct(s) => {
+                    let c_name = self.config.format_type_name(&s.name);
+                    let members = s
+                        .fields
+                        .iter()
+                        .map(|f| (f.name.clone(), format!("{c_name}::{}", f.name)))
+                        .collect();
+                    symbols.insert(s.name.clone(), DocSymbol { c_name, members });
+                }
+                CItem::TaggedUnion(du) => {
+                    // A variant names a case of the union, which a C caller selects through the
+                    // discriminant enum rather than through the payload field.
+                    let c_name = self.config.format_type_name(&du.name);
+                    let prefix = if self.config.is_prefix_enum_cases_with_typename {
+                        format!(
+                            "{}_",
+                            self.config
+                                .format_type_name_bare(&du.discriminant_enum_name)
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let members = du
+                        .variants
+                        .iter()
+                        .map(|v| {
+                            let constant = convert_case(
+                                &format!("{prefix}{}", v.name),
+                                self.config.enum_member_case,
+                            );
+                            (v.name.clone(), constant)
+                        })
+                        .collect();
+                    symbols.insert(du.name.clone(), DocSymbol { c_name, members });
+                }
+                CItem::Bitflags(b) => {
+                    let c_name = self.config.format_type_name(&b.name);
+                    let prefix = if self.config.is_prefix_enum_cases_with_typename {
+                        format!("{}_", self.config.format_type_name_bare(&b.name))
+                    } else {
+                        String::new()
+                    };
+                    let members = b
+                        .constants
+                        .iter()
+                        .map(|c| {
+                            let constant = convert_case(
+                                &format!("{prefix}{}", c.name),
+                                self.config.constant_case,
+                            );
+                            (c.name.clone(), constant)
+                        })
+                        .collect();
+                    symbols.insert(b.name.clone(), DocSymbol { c_name, members });
+                }
+                CItem::Typedef(t) => {
+                    let c_name = self.config.format_type_name(&t.name);
+                    symbols.insert(
+                        t.name.clone(),
+                        DocSymbol {
+                            c_name,
+                            members: HashMap::new(),
+                        },
+                    );
+                }
+                CItem::Const(c) => {
+                    let c_name = convert_case(
+                        &format!(
+                            "{}{}{}",
+                            self.config.constant_prefix, c.name, self.config.constant_suffix
+                        ),
+                        self.config.constant_case,
+                    );
+                    symbols.insert(
+                        c.name.clone(),
+                        DocSymbol {
+                            c_name,
+                            members: HashMap::new(),
+                        },
+                    );
+                }
+                CItem::Function(f) => {
+                    symbols.insert(
+                        f.name.clone(),
+                        DocSymbol {
+                            c_name: f.name.clone(),
+                            members: HashMap::new(),
+                        },
+                    );
+                }
+                CItem::Macro(_) => {}
+            }
+        }
+
+        self.config.doc_symbols = symbols;
     }
 
     fn emit_header(&mut self, w: &mut impl Write, items: &[CItem]) -> fmt::Result {

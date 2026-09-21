@@ -1,6 +1,8 @@
 use std::fmt;
 use std::fmt::Write;
 
+use crate::TerraffiConfig;
+
 const MAX_LINE_WIDTH: usize = 120;
 
 /// Writes a long text as wrapped doxygen comment lines.
@@ -129,14 +131,30 @@ impl CDoc {
 
     /// Writes the doc as a Doxygen block comment, prefixing each line with `indent`.
     ///
+    /// Rust doc links are resolved against `config` as they are written, so the comment names
+    /// the C items the header declares rather than the Rust items they came from.
+    ///
     /// Writes nothing when the doc is empty.
-    pub fn emit_doxygen(&self, w: &mut impl Write, indent: &str) -> fmt::Result {
+    pub fn emit_doxygen(
+        &self,
+        w: &mut impl Write,
+        config: &TerraffiConfig,
+        indent: &str,
+    ) -> fmt::Result {
         if self.brief.is_none() && self.description.is_none() {
             return Ok(());
         }
+        let brief = self
+            .brief
+            .as_ref()
+            .map(|b| convert_rust_links_to_doxygen(b, config));
+        let description = self
+            .description
+            .as_ref()
+            .map(|d| convert_rust_links_to_doxygen(d, config));
         // Single-line form: /** brief */
-        if self.description.is_none()
-            && let Some(brief) = &self.brief
+        if description.is_none()
+            && let Some(brief) = &brief
             && !brief.contains('\n')
         {
             // "{indent}/** {brief} */\n"
@@ -150,11 +168,11 @@ impl CDoc {
         let prefix = format!("{indent} * ");
         let cont = format!("{indent} *   ");
         let mut first_line_written = false;
-        if let Some(brief) = &self.brief {
+        if let Some(brief) = &brief {
             write_wrapped(w, &first_prefix, &cont, brief)?;
             first_line_written = true;
         }
-        if let Some(desc) = &self.description {
+        if let Some(desc) = &description {
             if first_line_written {
                 writeln!(w, "{indent} *")?;
             }
@@ -325,9 +343,13 @@ impl CFunctionDoc {
 
     /// Writes the doc as a Doxygen block comment, including an `@param` entry for
     /// each of `params` and an `@return` entry where the function returns a value.
+    ///
+    /// Rust doc links are resolved against `config` as they are written, so the comment names
+    /// the C items the header declares rather than the Rust items they came from.
     pub fn emit_doxygen(
         &self,
         w: &mut impl Write,
+        config: &TerraffiConfig,
         params: &[(&str, &Option<String>)],
     ) -> fmt::Result {
         if self.brief.is_none()
@@ -340,12 +362,20 @@ impl CFunctionDoc {
         let first_prefix = "/** ";
         let prefix = " * ";
         let cont = " *   ";
+        let brief = self
+            .brief
+            .as_ref()
+            .map(|b| convert_rust_links_to_doxygen(b, config));
+        let description = self
+            .description
+            .as_ref()
+            .map(|d| convert_rust_links_to_doxygen(d, config));
         let mut first_line_written = false;
-        if let Some(brief) = &self.brief {
+        if let Some(brief) = &brief {
             write_wrapped(w, first_prefix, cont, brief)?;
             first_line_written = true;
         }
-        if let Some(desc) = &self.description {
+        if let Some(desc) = &description {
             if first_line_written {
                 w.write_str(" *\n")?;
             }
@@ -371,6 +401,7 @@ impl CFunctionDoc {
                 }
                 for (j, (name, d)) in params.iter().enumerate() {
                     if let Some(d) = d {
+                        let d = &convert_rust_links_to_doxygen(d, config);
                         let p = if !first_line_written && j == 0 {
                             format!("/** @param {name} ")
                         } else {
@@ -383,6 +414,7 @@ impl CFunctionDoc {
             }
         }
         if let Some(ret) = &self.returns {
+            let ret = &convert_rust_links_to_doxygen(ret, config);
             if first_line_written {
                 w.write_str(" *\n")?;
             }
@@ -455,66 +487,85 @@ fn extract_doc_string(attrs: &[syn::Attribute]) -> Option<String> {
     if trimmed.is_empty() {
         None
     } else {
-        Some(convert_rust_links_to_doxygen(&trimmed))
+        Some(trimmed)
     }
 }
 
-/// Converts Rust intra-doc links to doxygen cross-references.
+/// Rewrites Rust intra-doc links as Doxygen cross-references naming the generated C items.
 ///
-/// - `` [`Foo`] `` → `@ref Foo`
-/// - `` [`Foo::bar`] `` → `@ref Foo::bar`
-/// - `` [text](`path`) `` → `text (@ref path)`
-fn convert_rust_links_to_doxygen(text: &str) -> String {
+/// Doc comments are written against Rust names, which mean nothing to a C reader; `config`
+/// maps those to the names the header declares. A link the header declares nothing for is
+/// written as its plain text, so no `@ref` names an item the reader cannot find.
+///
+/// - `` [`Foo`] `` → `@ref mica_foo_t`
+/// - `` [`Foo::Bar`] `` → `@ref MICA_FOO_BAR`
+/// - `` [`Foo`](crate::module::Foo) `` → `@ref mica_foo_t`
+/// - `[the widget](crate::module::Foo)` → `the widget (@ref mica_foo_t)`
+///
+/// Square brackets that do not form one of those shapes — `float x[4]` in a code span, say —
+/// are left exactly as written.
+fn convert_rust_links_to_doxygen(text: &str, config: &TerraffiConfig) -> String {
     let mut result = String::with_capacity(text.len());
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
+    let mut rest = text;
 
-    while i < len {
-        if bytes[i] == b'[' {
-            // Try [`path`] form
-            if i + 2 < len
-                && bytes[i + 1] == b'`'
-                && let Some(backtick_end) = text[i + 2..].find('`')
-            {
-                let path_end = i + 2 + backtick_end;
-                if path_end + 1 < len && bytes[path_end + 1] == b']' {
-                    let path = &text[i + 2..path_end];
-                    result.push_str("@ref ");
-                    result.push_str(path);
-                    i = path_end + 2;
-                    continue;
-                }
-            }
-            // Try [text](`path`) form
-            if let Some(bracket_end) = text[i + 1..].find(']') {
-                let bracket_end = i + 1 + bracket_end;
-                if bracket_end + 3 < len
-                    && bytes[bracket_end + 1] == b'('
-                    && bytes[bracket_end + 2] == b'`'
-                    && let Some(backtick_end) = text[bracket_end + 3..].find('`')
-                {
-                    let path_end = bracket_end + 3 + backtick_end;
-                    if path_end + 1 < len && bytes[path_end + 1] == b')' {
-                        let link_text = &text[i + 1..bracket_end];
-                        let path = &text[bracket_end + 3..path_end];
-                        result.push_str(link_text);
-                        result.push_str(" (@ref ");
-                        result.push_str(path);
-                        result.push(')');
-                        i = path_end + 2;
-                        continue;
-                    }
-                }
-            }
+    while let Some(open) = rest.find('[') {
+        result.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+
+        let Some(close) = after_open.find(']') else {
+            result.push_str(&rest[open..]);
+            return result;
+        };
+        let label = &after_open[..close];
+        let mut after_link = &after_open[close + 1..];
+
+        // An explicit target in parentheses: `[label](path)`. Rust writes the path bare, but
+        // accept it backticked too.
+        let mut target = None;
+        if let Some(tail) = after_link.strip_prefix('(')
+            && let Some(end) = tail.find(')')
+        {
+            target = Some(tail[..end].trim().trim_matches('`'));
+            after_link = &tail[end + 1..];
         }
-        // No link starts here: copy the whole character. `i` is always on a char
-        // boundary (matches only ever consume ASCII-delimited spans), but the
-        // character itself may be multi-byte, so it must not be pushed byte-wise.
-        let ch = text[i..].chars().next().unwrap();
-        result.push(ch);
-        i += ch.len_utf8();
+
+        let is_code_label = label.len() >= 2 && label.starts_with('`') && label.ends_with('`');
+
+        // Neither a code span nor a link with a target, so this is not a doc link at all.
+        if !is_code_label && target.is_none() {
+            result.push('[');
+            rest = after_open;
+            continue;
+        }
+
+        let label_path = label.trim_matches('`');
+
+        // A code-span label names the item precisely, so prefer it; an explicit target is
+        // usually the same item reached by a longer path.
+        let resolved = if is_code_label {
+            config
+                .lookup_doc_symbol(label_path)
+                .or_else(|| target.and_then(|t| config.lookup_doc_symbol(t)))
+        } else {
+            target.and_then(|t| config.lookup_doc_symbol(t))
+        };
+
+        match resolved {
+            Some(name) if is_code_label => {
+                result.push_str("@ref ");
+                result.push_str(&name);
+            }
+            Some(name) => {
+                result.push_str(label);
+                result.push_str(" (@ref ");
+                result.push_str(&name);
+                result.push(')');
+            }
+            None => result.push_str(label_path),
+        }
+        rest = after_link;
     }
 
+    result.push_str(rest);
     result
 }

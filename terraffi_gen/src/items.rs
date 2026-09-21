@@ -811,7 +811,7 @@ impl CTypedef {
     pub fn emit(&self, w: &mut impl Write, config: &TerraffiConfig) -> fmt::Result {
         let type_name = config.format_type_name(&self.name);
         let tag_name = config.format_type_name_bare(&self.name);
-        self.doc.emit_doxygen(w, "")?;
+        self.doc.emit_doxygen(w, config, "")?;
         match &self.inner_type {
             None => writeln!(w, "typedef struct {tag_name} {type_name};"),
             Some(ty) => writeln!(w, "typedef {};", ty.format_named(&type_name, config)),
@@ -874,7 +874,7 @@ impl CConst {
             config.constant_case,
         );
         let c_type = self.ty.format(config);
-        self.doc.emit_doxygen(w, "")?;
+        self.doc.emit_doxygen(w, config, "")?;
         writeln!(w, "#define {name} (({c_type}){})", self.value)
     }
 }
@@ -970,8 +970,8 @@ impl CMacro {
         }
     }
 
-    pub(crate) fn emit(&self, w: &mut impl Write, _config: &TerraffiConfig) -> fmt::Result {
-        self.doc.emit_doxygen(w, "")?;
+    pub(crate) fn emit(&self, w: &mut impl Write, config: &TerraffiConfig) -> fmt::Result {
+        self.doc.emit_doxygen(w, config, "")?;
         writeln!(w, "#define {} {}", self.name, self.definition)
     }
 }
@@ -1045,7 +1045,7 @@ impl CStruct {
     ) -> fmt::Result {
         let name = config.format_type_name(&self.name);
         let tag_name = config.format_type_name_bare(&self.name);
-        self.doc.emit_doxygen(w, "")?;
+        self.doc.emit_doxygen(w, config, "")?;
         writeln!(w, "typedef struct {tag_name} {{")?;
         for field in &self.fields {
             field.emit(w, config, "    ", &self.name, declared)?;
@@ -1080,7 +1080,7 @@ impl CStructField {
 
                 inner: inner.clone(),
             };
-            self.doc.emit_doxygen(w, indent)?;
+            self.doc.emit_doxygen(w, config, indent)?;
             writeln!(
                 w,
                 "{}{} {};",
@@ -1096,7 +1096,7 @@ impl CStructField {
 
                 inner: inner.clone(),
             };
-            self.doc.emit_doxygen(w, indent)?;
+            self.doc.emit_doxygen(w, config, indent)?;
             writeln!(
                 w,
                 "{}{} {};",
@@ -1109,7 +1109,7 @@ impl CStructField {
             writeln!(w, "{indent}/** Allocated capacity of {}. */", self.name)?;
             writeln!(w, "{}size_t {}_capacity;", indent, self.name)
         } else if let CType::Array { size, inner } = &self.ty {
-            self.doc.emit_doxygen(w, indent)?;
+            self.doc.emit_doxygen(w, config, indent)?;
             writeln!(
                 w,
                 "{}{} {}[{}];",
@@ -1119,7 +1119,7 @@ impl CStructField {
                 size
             )
         } else {
-            self.doc.emit_doxygen(w, indent)?;
+            self.doc.emit_doxygen(w, config, indent)?;
             writeln!(
                 w,
                 "{}{};",
@@ -1188,7 +1188,7 @@ impl CEnum {
         } else {
             String::new()
         };
-        self.doc.emit_doxygen(w, "")?;
+        self.doc.emit_doxygen(w, config, "")?;
         writeln!(w, "typedef enum {bare_name} {{")?;
         for (i, variant) in self.variants.iter().enumerate() {
             variant.emit(w, config, &variant_prefix, i < self.variants.len() - 1)?;
@@ -1212,7 +1212,7 @@ impl CEnumVariant {
         variant_prefix: &str,
         is_trailing: bool,
     ) -> fmt::Result {
-        self.doc.emit_doxygen(w, "    ")?;
+        self.doc.emit_doxygen(w, config, "    ")?;
         let name = convert_case(
             &format!("{variant_prefix}{}", self.name),
             config.enum_member_case,
@@ -1346,7 +1346,7 @@ impl CTaggedUnion {
         let type_name = config.format_type_name(&self.name);
         let discriminant_name = config.format_type_name(&self.discriminant_enum_name);
 
-        self.doc.emit_doxygen(w, "")?;
+        self.doc.emit_doxygen(w, config, "")?;
         // Outer struct with anonymous union
         let variants_with_fields: Vec<_> = self
             .variants
@@ -1361,6 +1361,9 @@ impl CTaggedUnion {
             w.write_str("    union {\n")?;
             for variant in &variants_with_fields {
                 let field_name = convert_case(&variant.name, config.field_case);
+                // The variant's own doc describes the case this member carries; without it the
+                // member is the only part of the union left undocumented.
+                variant.doc.emit_doxygen(w, config, "        ")?;
                 if variant.fields.len() == 1
                     && !matches!(
                         variant.fields[0].ty,
@@ -1651,7 +1654,7 @@ impl CBitflags {
         } else {
             String::new()
         };
-        self.doc.emit_doxygen(w, "")?;
+        self.doc.emit_doxygen(w, config, "")?;
         let c_type = self.underlying_type.format(config);
         writeln!(w, "typedef {c_type} {type_name};")?;
         for constant in &self.constants {
@@ -1680,7 +1683,7 @@ impl CBitflagsConstant {
             &format!("{const_prefix}{}", self.name),
             config.constant_case,
         );
-        self.doc.emit_doxygen(w, "")?;
+        self.doc.emit_doxygen(w, config, "")?;
         writeln!(w, "#define {name} (({typename}){})", self.value)
     }
 }
@@ -1750,7 +1753,7 @@ impl CFunction {
             .iter()
             .map(|p| (p.name.as_str(), &p.doc))
             .collect();
-        self.doc.emit_doxygen(w, &param_docs)?;
+        self.doc.emit_doxygen(w, config, &param_docs)?;
         let ret = self.return_type.format(config);
         let params = if self.params.is_empty() {
             "void".to_string()
