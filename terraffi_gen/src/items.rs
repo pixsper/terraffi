@@ -222,6 +222,32 @@ impl CType {
         self.format_named(name, config)
     }
 
+    /// Collects the type names this type refers to, split by how: `by_value` for a name the
+    /// type holds directly (or in a fixed array, or in a function pointer's signature), whose
+    /// definition must come first in C; `behind_pointer` for a name reached only through a
+    /// pointer, slice or vec, which an incomplete struct type satisfies.
+    pub fn collect_ordering_references(
+        &self,
+        by_value: &mut HashSet<String>,
+        behind_pointer: &mut HashSet<String>,
+    ) {
+        match self {
+            CType::Named(name) => {
+                by_value.insert(name.clone());
+            }
+            CType::Pointer { inner, .. }
+            | CType::Slice { inner, .. }
+            | CType::Vec { inner, .. } => {
+                inner.collect_referenced_type_names(behind_pointer);
+            }
+            CType::Array { inner, .. } => {
+                inner.collect_ordering_references(by_value, behind_pointer)
+            }
+            CType::FnPointer { .. } => self.collect_referenced_type_names(by_value),
+            _ => {}
+        }
+    }
+
     pub fn collect_referenced_type_names(&self, names: &mut HashSet<String>) {
         match self {
             CType::Named(name) => {
@@ -687,6 +713,43 @@ impl CItem {
             CItem::Function(f) => f.collect_referenced_type_names(names),
             _ => {}
         }
+    }
+
+    /// The type names this item refers to, split as
+    /// [`CType::collect_ordering_references`] splits them.
+    pub fn collect_ordering_references(
+        &self,
+        by_value: &mut HashSet<String>,
+        behind_pointer: &mut HashSet<String>,
+    ) {
+        match self {
+            CItem::Struct(s) => {
+                for f in &s.fields {
+                    f.ty.collect_ordering_references(by_value, behind_pointer);
+                }
+            }
+            CItem::TaggedUnion(u) => {
+                by_value.insert(u.discriminant_enum_name.clone());
+                for v in &u.variants {
+                    for f in &v.fields {
+                        f.ty.collect_ordering_references(by_value, behind_pointer);
+                    }
+                }
+            }
+            CItem::Typedef(t) => {
+                if let Some(ty) = &t.inner_type {
+                    ty.collect_ordering_references(by_value, behind_pointer);
+                }
+            }
+            CItem::Function(f) => f.collect_referenced_type_names(by_value),
+            _ => {}
+        }
+    }
+
+    /// Whether a pointer to this item may come before its definition: a struct (a tagged union
+    /// is one), whose tag declares it incomplete.
+    pub fn is_struct_like(&self) -> bool {
+        matches!(self, CItem::Struct(_) | CItem::TaggedUnion(_))
     }
 
     pub fn emit(

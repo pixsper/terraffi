@@ -1364,6 +1364,12 @@ fn sort_items_in_reference_order(items: &mut Vec<CItem>) {
     // in_degree[i] = number of items that must come before i
     let mut in_degree: Vec<usize> = vec![0; n];
 
+    // Every reference orders: an item follows what it names. Only some of those are hard — the
+    // items it holds by value, and anything not a struct it points to. A pointer to a struct is
+    // soft: the emitter writes a pointer to a struct not yet declared through its tag, an
+    // incomplete type C accepts. Soft references break the cycles pointers form (a struct
+    // reaching itself through a slice).
+    let mut hard_deps: Vec<HashSet<usize>> = vec![HashSet::new(); n];
     for (i, item) in type_items.iter().enumerate() {
         let mut referenced = HashSet::new();
         item.collect_referenced_type_names(&mut referenced);
@@ -1375,19 +1381,49 @@ fn sort_items_in_reference_order(items: &mut Vec<CItem>) {
                 in_degree[i] += 1;
             }
         }
+        let mut by_value = HashSet::new();
+        let mut behind_pointer = HashSet::new();
+        item.collect_ordering_references(&mut by_value, &mut behind_pointer);
+        let hard = by_value.iter().chain(behind_pointer.iter().filter(|name| {
+            name_to_idx
+                .get(*name)
+                .is_none_or(|&j| !type_items[j].is_struct_like())
+        }));
+        for ref_name in hard {
+            if let Some(&j) = name_to_idx.get(ref_name)
+                && j != i
+            {
+                hard_deps[i].insert(j);
+            }
+        }
     }
 
     let mut sorted = Vec::with_capacity(n);
+    let mut is_sorted = vec![false; n];
     let mut ready: Vec<usize> = (0..n).filter(|&i| in_degree[i] == 0).collect();
     ready.sort_by_key(|&i| type_items[i].source_order());
 
-    while let Some(idx) = ready.first().copied() {
-        ready.remove(0);
-        sorted.push(idx);
+    loop {
+        let next = if ready.is_empty() {
+            // Every remaining item waits on another: a cycle. Take the earliest item whose hard
+            // references are all emitted — its soft ones are pointers to structs, written
+            // through their tags — so by-value order survives the cycle.
+            let Some(next) = (0..n)
+                .filter(|&i| !is_sorted[i] && hard_deps[i].iter().all(|&j| is_sorted[j]))
+                .min_by_key(|&i| type_items[i].source_order())
+            else {
+                break;
+            };
+            next
+        } else {
+            ready.remove(0)
+        };
+        sorted.push(next);
+        is_sorted[next] = true;
 
-        // For each item that depends on `idx`, decrease its in-degree
+        // For each item that depends on `next`, decrease its in-degree
         for i in 0..n {
-            if deps[i].contains(&idx) {
+            if !is_sorted[i] && deps[i].contains(&next) {
                 in_degree[i] -= 1;
                 if in_degree[i] == 0 {
                     // Insert in sorted position by source_order
@@ -1399,10 +1435,10 @@ fn sort_items_in_reference_order(items: &mut Vec<CItem>) {
         }
     }
 
-    // If there are cycles, append remaining items in source_order
+    // A cycle of by-value references is not expressible in C; append what remains in
+    // source_order and let the compiler report it.
     if sorted.len() < n {
-        let in_sorted: HashSet<usize> = sorted.iter().copied().collect();
-        let mut remaining: Vec<usize> = (0..n).filter(|i| !in_sorted.contains(i)).collect();
+        let mut remaining: Vec<usize> = (0..n).filter(|&i| !is_sorted[i]).collect();
         remaining.sort_by_key(|&i| type_items[i].source_order());
         sorted.extend(remaining);
     }
