@@ -1302,8 +1302,8 @@ fn builtin_ctypes_item(name: &str) -> Option<CItem> {
         "CStringBuffer" => Some(CItem::Struct(CStruct {
             name: "CStringBuffer".to_string(),
             doc: doc::CDoc {
-                brief: Some("An owned null-terminated UTF-8 string buffer.".to_string()),
-                description: Some("A null pointer represents an absent value (equivalent to None). The buffer must end with a null byte for C compatibility.".to_string()),
+                brief: Some("A null-terminated UTF-8 string and its length.".to_string()),
+                description: Some("A null pointer represents an absent string. The struct itself does not say who owns the text: the function that makes or returns a string states whether, and how, it is freed.".to_string()),
             },
             export_status: TerraffiExportStatus::Public,
             source_order: 0,

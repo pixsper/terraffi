@@ -12,10 +12,10 @@ typedef struct example_dependency_struct {
     int32_t foo;
 } example_dependency_struct_t;
 
-/** An owned null-terminated UTF-8 string buffer.
+/** A null-terminated UTF-8 string and its length.
  *
- * A null pointer represents an absent value (equivalent to None). The buffer must end with a null byte for C
- *   compatibility.
+ * A null pointer represents an absent string. The struct itself does not say who owns the text: the function that makes
+ *   or returns a string states whether, and how, it is freed.
  */
 typedef struct c_string_buffer {
     /** Pointer to a null-terminated UTF-8 string, or NULL if absent. */
