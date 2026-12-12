@@ -709,12 +709,12 @@ mod tests {
     use alloc::vec;
 
     /// The three raw fields must stay consistent through every mutation, including
-    /// a reallocation that moves the pointer.
+    /// a reallocation. The allocator may grow the block in place or move it, so the
+    /// test checks the contents, which are only right if the new pointer was written back.
     #[test]
     fn push_across_a_reallocation_keeps_the_layout_consistent() {
         let mut v: CVec<u32> = CVec::with_capacity(1);
         v.push(1);
-        let first_ptr = v.as_slice().as_ptr();
         let first_cap = v.capacity();
 
         // Push past the initial capacity to force a reallocation.
@@ -725,11 +725,6 @@ mod tests {
         assert_eq!(v.len(), 64);
         assert!(v.capacity() >= 64, "capacity should have grown");
         assert!(v.capacity() > first_cap, "expected a reallocation");
-        assert_ne!(
-            v.as_slice().as_ptr(),
-            first_ptr,
-            "the pointer should have moved, and been written back"
-        );
         assert_eq!(v.as_slice(), (1..=64).collect::<alloc::vec::Vec<u32>>());
     }
 
