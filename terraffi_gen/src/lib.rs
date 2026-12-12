@@ -1461,29 +1461,83 @@ fn sort_items_in_reference_order(items: &mut Vec<CItem>) {
 /// prevent splitting between 'v'/'V' and a digit (e.g. "V6" stays as one word).
 pub(crate) fn convert_case(s: &str, case: Case) -> String {
     Converter::new()
-        .remove_boundaries(&[Boundary::LowerDigit, Boundary::UpperDigit])
+        .remove_boundaries(&[
+            Boundary::LowerDigit,
+            Boundary::UpperDigit,
+            Boundary::DigitUpper,
+        ])
+        // A digit followed by a capitalised word starts a new word (`V1Kind` is `V1` `Kind`),
+        // but one followed by a run of capitals does not, so a unit stays whole (`100NS`).
         .add_boundary(Boundary::Custom {
             condition: |gs| {
                 gs.first()
-                    .is_some_and(|g| g.chars().all(|c| c.is_lowercase()) && *g != "v")
+                    .is_some_and(|g| g.chars().all(|c| c.is_ascii_digit()))
                     && gs
                         .get(1)
-                        .is_some_and(|g| g.chars().all(|c| c.is_ascii_digit()))
+                        .is_some_and(|g| g.chars().all(|c| c.is_uppercase()))
+                    && gs
+                        .get(2)
+                        .is_some_and(|g| g.chars().all(|c| c.is_lowercase()))
             },
             start: 1,
             len: 0,
         })
+        // A number stays with the letters before it (`U8`, `Float32`, `Ipv6`, `V1`), unless a
+        // unit follows it (`Time100NS` is `Time` `100NS`).
         .add_boundary(Boundary::Custom {
             condition: |gs| {
-                gs.first()
-                    .is_some_and(|g| g.chars().all(|c| c.is_uppercase()) && *g != "V")
-                    && gs
-                        .get(1)
-                        .is_some_and(|g| g.chars().all(|c| c.is_ascii_digit()))
+                let is_letter = |g: &&str| g.chars().all(char::is_alphabetic);
+                let is_digit = |g: &&str| g.chars().all(|c| c.is_ascii_digit());
+                if !(gs.first().is_some_and(is_letter) && gs.get(1).is_some_and(is_digit)) {
+                    return false;
+                }
+                let after = gs[1..].iter().position(|g| !is_digit(g)).map(|i| i + 1);
+                let Some(after) = after else {
+                    return false;
+                };
+                gs[after].chars().all(char::is_uppercase)
+                    && !gs
+                        .get(after + 1)
+                        .is_some_and(|g| g.chars().all(char::is_lowercase))
             },
             start: 1,
             len: 0,
         })
         .to_case(case.to_convert_case())
         .convert(s)
+}
+
+#[cfg(test)]
+mod convert_case_tests {
+    use super::{Case, convert_case};
+
+    #[test]
+    fn a_unit_after_a_number_stays_one_word() {
+        assert_eq!(
+            convert_case("DEFAULT_MAX_CLIENT_LATENCY_100NS", Case::UpperSnake),
+            "DEFAULT_MAX_CLIENT_LATENCY_100NS"
+        );
+        assert_eq!(convert_case("Time100NS", Case::UpperSnake), "TIME_100NS");
+    }
+
+    #[test]
+    fn a_word_after_a_number_starts_a_new_word() {
+        assert_eq!(
+            convert_case("NetworkAddressV1Kind", Case::Snake),
+            "network_address_v1_kind"
+        );
+        assert_eq!(convert_case("Ipv6Address", Case::Snake), "ipv6_address");
+    }
+
+    #[test]
+    fn a_number_stays_with_the_letters_before_it() {
+        assert_eq!(convert_case("U8", Case::UpperSnake), "U8");
+        assert_eq!(convert_case("Float32", Case::UpperSnake), "FLOAT32");
+        assert_eq!(convert_case("Uint16", Case::UpperSnake), "UINT16");
+        assert_eq!(convert_case("Utf16String", Case::Snake), "utf16_string");
+        assert_eq!(
+            convert_case("StandardStructureV1", Case::UpperSnake),
+            "STANDARD_STRUCTURE_V1"
+        );
+    }
 }

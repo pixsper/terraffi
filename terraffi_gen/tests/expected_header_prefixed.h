@@ -110,10 +110,7 @@ typedef struct test_union_only_struct {
     float y;
 } test_union_only_struct_t;
 
-/** An enum with data-carrying variants, emitted as a tagged union in C.
- *
- * The `DiscriminantEnum` derive generates a companion `ExampleDataEnumKind` enum containing only the discriminant tags.
- */
+/** Identifies which kind of @ref test_example_data_enum_t a value holds. */
 typedef enum test_example_data_enum_kind {
     /** Empty variant with no associated data. */
     TEST_EXAMPLE_DATA_ENUM_KIND_NONE,
@@ -132,15 +129,16 @@ typedef enum test_example_data_enum_kind {
  * The `DiscriminantEnum` derive generates a companion `ExampleDataEnumKind` enum containing only the discriminant tags.
  */
 typedef struct test_example_data_enum {
+    /** Which member of the union holds the value. Only that member may be read. */
     test_example_data_enum_kind_e kind;
     union {
-        /** Variant carrying a single unsigned 32-bit integer. */
+        /** The payload of @ref TEST_EXAMPLE_DATA_ENUM_KIND_FOO. */
         uint32_t foo;
-        /** Variant carrying an enum value. */
+        /** The payload of @ref TEST_EXAMPLE_DATA_ENUM_KIND_BAR. */
         test_example_enum_e bar;
-        /** Variant carrying a full structure. */
+        /** The payload of @ref TEST_EXAMPLE_DATA_ENUM_KIND_BAZ. */
         test_example_structure_t baz;
-        /** Variant carrying a struct only used in this enum. */
+        /** The payload of @ref TEST_EXAMPLE_DATA_ENUM_KIND_QUX. */
         test_union_only_struct_t qux;
     };
 } test_example_data_enum_t;
@@ -149,16 +147,48 @@ typedef struct test_example_data_enum {
  *   variant values are preserved in the generated C discriminant enum.
  */
 typedef struct test_example_data_enum_with_values {
+    /** Which member of the union holds the value. Only that member may be read. */
     test_example_data_enum_kind_e kind;
     union {
-        /** Variant carrying a `u32`, with value 10. */
+        /** The payload of @ref TEST_EXAMPLE_DATA_ENUM_KIND_FOO. */
         uint32_t foo;
-        /** Variant carrying an enum, with an auto-incremented value. */
+        /** The payload of @ref TEST_EXAMPLE_DATA_ENUM_KIND_BAR. */
         test_example_enum_e bar;
-        /** Variant carrying a structure, with value 2544. */
+        /** The payload of @ref TEST_EXAMPLE_DATA_ENUM_KIND_BAZ. */
         test_example_structure_t baz;
     };
 } test_example_data_enum_with_values_t;
+
+/** A kind of array a value carries. */
+typedef enum test_example_slice_enum_kind {
+    /** Variant carrying an unnamed array. */
+    TEST_EXAMPLE_SLICE_ENUM_KIND_VALUES = 0,
+    /** Variant carrying a named array. */
+    TEST_EXAMPLE_SLICE_ENUM_KIND_NAMED = 1
+} test_example_slice_enum_kind_e;
+
+/** A tagged union whose variants each carry one array: a tuple variant, whose C field takes the variant's name, and a
+ *   named field, whose C field keeps the field's name and doc.
+ */
+typedef struct test_example_slice_enum {
+    /** Which member of the union holds the value. Only that member may be read. */
+    test_example_slice_enum_kind_e kind;
+    union {
+        /** The payload of @ref TEST_EXAMPLE_SLICE_ENUM_KIND_VALUES. */
+        struct {
+            int32_t* values;
+            /** Number of elements in values. */
+            size_t values_len;
+        } values;
+        /** The payload of @ref TEST_EXAMPLE_SLICE_ENUM_KIND_NAMED. */
+        struct {
+            /** The items in the array. */
+            int32_t* items;
+            /** Number of elements in items. */
+            size_t items_len;
+        } named;
+    };
+} test_example_slice_enum_t;
 
 /** Sentinel meaning "no maximum" — non-ASCII text like § must survive generation intact, and the value must emit as
  *   a C `<stdint.h>` macro.
@@ -271,6 +301,12 @@ void param_string(const char* p);
  * @return A 32-bit integer status code. Returns `0` on success.
  */
 int32_t param_tagged_union(const test_example_data_enum_with_values_t* p);
+
+/** Accepts a const pointer to a tagged union whose variants carry arrays.
+ *
+ * @param p A non-null const pointer to an @ref test_example_slice_enum_t.
+ */
+void param_slice_tagged_union(const test_example_slice_enum_t* p);
 
 /** Accepts a bitflags value by copy.
  *

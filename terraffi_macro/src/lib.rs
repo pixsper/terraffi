@@ -99,6 +99,16 @@ pub fn terraffi(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// pub enum MyEnum { ... }
 /// ```
 ///
+/// The kind enum's C doc says which union it selects the member of. To give it its own doc, for
+/// a kind enum that is also used as a type in its own right, use `discriminant_enum_doc`:
+///
+/// ```ignore
+/// #[derive(DiscriminantEnum)]
+/// #[terraffi(discriminant_enum_doc = "A kind of transport.")]
+/// #[repr(C)]
+/// pub enum MyEnum { ... }
+/// ```
+///
 /// To add extra derives to the generated kind enum, use `additional_derives`:
 ///
 /// ```ignore

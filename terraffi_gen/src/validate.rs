@@ -298,6 +298,7 @@ fn contains_slice_or_vec(ty: &CType) -> bool {
         CType::FnPointer {
             return_type,
             params,
+            ..
         } => contains_slice_or_vec(return_type) || params.iter().any(contains_slice_or_vec),
         _ => false,
     }

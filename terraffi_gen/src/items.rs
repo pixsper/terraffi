@@ -73,6 +73,8 @@ pub enum CType {
     FnPointer {
         return_type: Box<CType>,
         params: Vec<CType>,
+        /// The name of each parameter, when the Rust declaration gives one.
+        param_names: Vec<Option<String>>,
     },
     Named(String),
 }
@@ -126,18 +128,11 @@ impl CType {
             CType::FnPointer {
                 return_type,
                 params,
+                param_names,
             } => {
                 // Without a name: `ret (*)(params)`
                 let ret = return_type.format(terraffi_config);
-                let params_str = if params.is_empty() {
-                    "void".to_string()
-                } else {
-                    params
-                        .iter()
-                        .map(|p| p.format(terraffi_config).into_owned())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
+                let params_str = format_fn_params(params, param_names, terraffi_config);
                 format!("{ret} (*)({params_str})").into()
             }
         }
@@ -149,18 +144,11 @@ impl CType {
         if let CType::FnPointer {
             return_type,
             params,
+            param_names,
         } = self
         {
             let ret = return_type.format(config);
-            let params_str = if params.is_empty() {
-                "void".to_string()
-            } else {
-                params
-                    .iter()
-                    .map(|p| p.format(config).into_owned())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
+            let params_str = format_fn_params(params, param_names, config);
             format!("{ret} (*{name})({params_str})")
         } else if let CType::Array { size, inner } = self {
             format!("{} {}[{}]", inner.format(config), name, size)
@@ -262,6 +250,7 @@ impl CType {
             CType::FnPointer {
                 return_type,
                 params,
+                ..
             } => {
                 return_type.collect_referenced_type_names(names);
                 for p in params {
@@ -342,6 +331,29 @@ fn box_inner_type(ty: &Type) -> Result<Option<CType>, String> {
     Ok(Some(inner_ty.try_into()?))
 }
 
+/// Formats a function pointer's parameter list: each type, followed by its name when it has one,
+/// or `void` when there are no parameters.
+fn format_fn_params(
+    params: &[CType],
+    param_names: &[Option<String>],
+    config: &TerraffiConfig,
+) -> String {
+    if params.is_empty() {
+        return "void".to_string();
+    }
+    params
+        .iter()
+        .enumerate()
+        .map(
+            |(i, p)| match param_names.get(i).and_then(Option::as_deref) {
+                Some(name) => p.format_named(name, config),
+                None => p.format(config).into_owned(),
+            },
+        )
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl TryFrom<&Type> for CType {
     type Error = String;
 
@@ -360,9 +372,20 @@ impl TryFrom<&Type> for CType {
                     .iter()
                     .map(|arg| (&arg.ty).try_into())
                     .collect::<Result<Vec<CType>, String>>()?;
+                let param_names = bare_fn
+                    .inputs
+                    .iter()
+                    .map(|arg| {
+                        arg.name
+                            .as_ref()
+                            .map(|(name, _)| name.to_string())
+                            .filter(|name| !name.starts_with('_'))
+                    })
+                    .collect();
                 Ok(CType::FnPointer {
                     return_type: Box::new(return_type),
                     params,
+                    param_names,
                 })
             }
             Type::Ptr(ptr) => {
@@ -1370,9 +1393,17 @@ impl CTaggedUnion {
             })
             .collect();
 
+        // The union's own doc describes the value; its kind enum gets one that says what it
+        // selects, so the two are not documented identically. A kind enum that is also a type in
+        // its own right takes the doc its `discriminant_enum_doc` attribute gives.
+        let discriminant_enum_doc = discriminant_enum_doc(&e.attrs)
+            .unwrap_or_else(|| format!("Identifies which kind of [`{name}`] a value holds."));
         let discriminant_enum = CEnum {
             name: discriminant_enum_name.clone(),
-            doc: doc.clone(),
+            doc: CDoc {
+                brief: Some(discriminant_enum_doc),
+                description: None,
+            },
             export_status,
             source_order: *source_order,
             variants: enum_variants,
@@ -1419,14 +1450,38 @@ impl CTaggedUnion {
         let tag_name = config.format_type_name_bare(&self.name);
         writeln!(w, "typedef struct {tag_name} {{")?;
         let tag_field_name = convert_case(&config.discriminant_enum_suffix, config.field_case);
+        let tag_doc = if variants_with_fields.is_empty() {
+            "The kind of value."
+        } else {
+            "Which member of the union holds the value. Only that member may be read."
+        };
+        CDoc {
+            brief: Some(tag_doc.to_string()),
+            description: None,
+        }
+        .emit_doxygen(w, config, "    ")?;
         writeln!(w, "    {discriminant_name} {tag_field_name};")?;
         if !variants_with_fields.is_empty() {
+            let bare_discriminant_name = config.format_type_name_bare(&self.discriminant_enum_name);
+            let variant_prefix = if config.is_prefix_enum_cases_with_typename {
+                format!("{bare_discriminant_name}_")
+            } else {
+                String::new()
+            };
             w.write_str("    union {\n")?;
             for variant in &variants_with_fields {
                 let field_name = convert_case(&variant.name, config.field_case);
-                // The variant's own doc describes the case this member carries; without it the
-                // member is the only part of the union left undocumented.
-                variant.doc.emit_doxygen(w, config, "        ")?;
+                // The variant's doc lives on its kind constant; the member points there, so the
+                // header says it once.
+                let kind_name = convert_case(
+                    &format!("{variant_prefix}{}", variant.name),
+                    config.enum_member_case,
+                );
+                CDoc {
+                    brief: Some(format!("The payload of @ref {kind_name}.")),
+                    description: None,
+                }
+                .emit_doxygen(w, config, "        ")?;
                 if variant.fields.len() == 1
                     && !matches!(
                         variant.fields[0].ty,
@@ -1444,10 +1499,18 @@ impl CTaggedUnion {
                 } else {
                     w.write_str("        struct {\n")?;
                     if variant.fields.len() == 1 {
+                        // A tuple variant's array takes the variant's name; a named field keeps
+                        // its own name and doc.
+                        let field = &variant.fields[0];
+                        let is_tuple_field = field.name.starts_with('_');
                         let synthetic = CStructField {
-                            name: field_name.clone(),
-                            doc: CDoc::default(),
-                            ty: variant.fields[0].ty.clone(),
+                            name: if is_tuple_field {
+                                field_name.clone()
+                            } else {
+                                convert_case(&field.name, config.field_case)
+                            },
+                            doc: field.doc.clone(),
+                            ty: field.ty.clone(),
                         };
                         synthetic.emit(w, config, "            ", &self.name, declared)?;
                     } else {
@@ -1867,5 +1930,62 @@ impl CFunctionParam {
 
     pub fn collect_referenced_type_names(&self, names: &mut HashSet<String>) {
         self.ty.collect_referenced_type_names(names);
+    }
+}
+
+/// The doc a `#[terraffi(discriminant_enum_doc = "...")]` attribute gives a tagged union's kind
+/// enum.
+fn discriminant_enum_doc(attrs: &[syn::Attribute]) -> Option<String> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("terraffi"))
+        .filter_map(|attr| match &attr.meta {
+            syn::Meta::List(list) => list
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .ok(),
+            _ => None,
+        })
+        .flatten()
+        .find_map(|meta| match meta {
+            syn::Meta::NameValue(nv) if nv.path.is_ident("discriminant_enum_doc") => match nv.value
+            {
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(s),
+                    ..
+                }) => Some(s.value()),
+                _ => None,
+            },
+            _ => None,
+        })
+}
+
+#[cfg(test)]
+mod fn_pointer_tests {
+    use super::CType;
+    use crate::TerraffiGeneratorBuilder;
+
+    fn render(rust: &str) -> String {
+        let ty: syn::Type = syn::parse_str(rust).unwrap();
+        let ty = CType::try_from(&ty).unwrap();
+        let generator = TerraffiGeneratorBuilder::new().build(".");
+        ty.format_named("callback", &generator.config)
+    }
+
+    #[test]
+    fn a_callback_keeps_its_parameter_names() {
+        assert_eq!(
+            render("unsafe extern \"C\" fn(context: *mut u8, length: usize) -> bool"),
+            "bool (*callback)(uint8_t* context, size_t length)"
+        );
+    }
+
+    #[test]
+    fn an_unnamed_or_ignored_parameter_has_no_name() {
+        assert_eq!(
+            render("unsafe extern \"C\" fn(*mut u8, _unused: usize)"),
+            "void (*callback)(uint8_t*, size_t)"
+        );
     }
 }

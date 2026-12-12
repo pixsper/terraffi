@@ -217,6 +217,24 @@ impl<T> From<Vec<T>> for CSlice<T> {
 }
 
 #[cfg(feature = "alloc")]
+impl<T> From<CSlice<T>> for Vec<T> {
+    fn from(mut value: CSlice<T>) -> Self {
+        let len = value.len;
+        value.len = 0;
+        match value.ptr.take() {
+            Some(ptr) if len > 0 => unsafe {
+                Box::from_raw(core::ptr::slice_from_raw_parts_mut(
+                    ptr.into_non_null().as_ptr(),
+                    len,
+                ))
+                .into_vec()
+            },
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
 impl<T> FromIterator<T> for CSlice<T> {
     fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         Self::from(Vec::from_iter(iter))
@@ -451,6 +469,12 @@ impl<'a, T> CSliceMutRef<'a, T> {
     }
 }
 
+impl<T> Default for CSliceMutRef<'_, T> {
+    fn default() -> Self {
+        Self { ptr: None, len: 0 }
+    }
+}
+
 impl<T: PartialEq> PartialEq for CSliceMutRef<'_, T> {
     fn eq(&self, other: &Self) -> bool {
         self.as_slice() == other.as_slice()
@@ -538,5 +562,21 @@ mod tests {
         let c: CSlice<i32> = vec![1, 2, 4].into();
         assert_eq!(a, b);
         assert_ne!(a, c);
+    }
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod into_vec_tests {
+    use super::CSlice;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn a_slice_converts_back_into_the_vec_it_was_made_from() {
+        let slice = CSlice::from(alloc::vec![String::from("a"), String::from("b")]);
+        let vec: Vec<String> = slice.into();
+        assert_eq!(vec, ["a", "b"]);
+        let empty: Vec<String> = CSlice::<String>::default().into();
+        assert!(empty.is_empty());
     }
 }

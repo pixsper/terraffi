@@ -166,6 +166,21 @@ pub enum ExampleDataEnumWithValues {
     Baz(ExampleStructure) = 2544,
 }
 
+/// A tagged union whose variants each carry one array: a tuple variant, whose C field takes the
+/// variant's name, and a named field, whose C field keeps the field's name and doc.
+#[derive(DiscriminantEnum)]
+#[terraffi(discriminant_enum_doc = "A kind of array a value carries.")]
+#[repr(C, u32)]
+pub enum ExampleSliceEnum {
+    /// Variant carrying an unnamed array.
+    Values(CSlice<i32>) = 0,
+    /// Variant carrying a named array.
+    Named {
+        /// The items in the array.
+        items: CSlice<i32>,
+    } = 1,
+}
+
 /// Sentinel meaning "no maximum" — non-ASCII text like § must survive
 /// generation intact, and the value must emit as a C `<stdint.h>` macro.
 #[terraffi_export]
@@ -253,6 +268,14 @@ pub extern "C" fn param_string(p: Option<CStringPtr>) {}
 pub extern "C" fn param_tagged_union(p: *const ExampleDataEnumWithValues) -> i32 {
     0
 }
+
+/// Accepts a const pointer to a tagged union whose variants carry arrays.
+///
+/// # Parameters
+/// - `p`: A non-null const pointer to an [`ExampleSliceEnum`].
+#[terraffi_export]
+#[unsafe(no_mangle)]
+pub extern "C" fn param_slice_tagged_union(p: *const ExampleSliceEnum) {}
 
 /// Accepts a bitflags value by copy.
 ///
